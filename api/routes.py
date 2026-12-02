@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))
-import pickle
+import asyncio
 import shutil
 import threading
 from pathlib import Path
@@ -13,12 +13,18 @@ from buncek import (
     DetectionConfig,
     ProcessImageConfig,
     SahiConfig,
-    UnpackedData,
     YoloConfig,
 )
 from config import Config
-from cool_models import ProcessImageConfigModel, parse_config
+from cool_models import (
+    DetectionData,
+    ImageResponse,
+    ProcessImageConfigModel,
+    numpy_to_base64,
+    parse_config,
+)
 from fastapi import Depends, File, Form, HTTPException, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse
 from sort_tracker import Sort
 from starlette.background import BackgroundTask
@@ -46,6 +52,37 @@ def new_tracker() -> Sort:
         min_hits=fss.sort_min_hits,
         iou_threshold=fss.sort_iou_thr,
     )
+
+def _file_error(idx: int, msg: str, value):
+    return RequestValidationError([{
+        "type": "value_error",
+        "loc": ("body", "files", idx),
+        "msg": msg,
+        "input": value,
+    }])
+
+async def load_images(files: list[UploadFile] = File(...)) -> list[np.ndarray]:
+    if not files:
+        raise _file_error(0, "at least one file is required", None)
+    if len(files) > Config.API_MAX_FILE_NUMBER:
+        raise _file_error(0, f"too many files, max is {Config.API_MAX_FILE_NUMBER}", None)
+
+    images = []
+    for idx, file in enumerate(files):
+        if file.content_type not in Config.API_ALLOWED_EXTENSIONS:
+            raise _file_error(idx, f"unsupported content type, allowed: {sorted(Config.API_ALLOWED_EXTENSIONS)}", file.content_type)
+
+        content = await file.read()
+        if len(content) > Config.API_MAX_FILE_BYTES:
+            raise _file_error(idx, f"File is too large, max {Config.API_MAX_FILE_BYTES // 1024 // 1024} MB", file.filename)
+
+        img = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            raise _file_error(idx, "file is not a decodable image", file.filename)
+        
+        images.append(img)
+
+    return images
 
 
 # def render_frame(
@@ -77,10 +114,53 @@ def new_tracker() -> Sort:
 def health() -> dict:
     return {"status": "ok"}
 
+@app.post("/process_images", response_model=ImageResponse)
+async def proces_images(
+    images: list[np.ndarray] = Depends(load_images), # czemu mi to zjebie podkreslasz?
+    config: ProcessImageConfigModel = Depends(parse_config)
+):  
+    # logger.info(f"Uploaded: {len(images)} files.")
+    process_config = ProcessImageConfig(
+        alpha=config.alpha,
+        draw=True,
+        detection_config=DetectionConfig(
+                sahi=SahiConfig(**config.detection_config.sahi.model_dump()),
+                yolo=YoloConfig(**config.detection_config.yolo.model_dump()),
+            ),
+    )
+
+    (draw_imgs, results), proc_time = await asyncio.to_thread(fss.proces_images, images, process_config)
+
+    images_bytes = []
+    resultsxd = []
+
+    for draw_img, result in zip(draw_imgs, results):
+        images_bytes.append(numpy_to_base64(draw_img))
+        xd = []
+        for res in result:
+            xd.append(
+                DetectionData(
+                    bbox=res.bbox,
+                    conf=res.conf,
+                    obj_id=res.obj_id,
+                    class_id=res.class_id,
+                    class_name=res.class_name,
+                    area_px=res.area_px,
+                    area_percentage=res.area_percentage
+                )
+            )
+        resultsxd.append(xd)
+
+    return ImageResponse(
+        proc_time=proc_time,
+        items_len=len(draw_imgs),
+        detections=resultsxd,
+        draw_imgs=images_bytes
+    )
 
 # Zwykłe `def` (nie `async def`): FastAPI odpala je w wątku, więc ciężkie
 # przetwarzanie nie blokuje całego serwera.
-@app.post("/process")
+@app.post("/process_video")
 def process_video(
     video: UploadFile = File(..., description="Video file (mp4, avi, mov...)"),
     seconds: float = Form(..., gt=0, le=MAX_SECONDS, description="How many to process [s]"),

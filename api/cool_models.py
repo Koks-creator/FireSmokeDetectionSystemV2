@@ -1,5 +1,9 @@
+import base64
 from typing import Annotated
 
+import cv2
+import numpy as np
+from buncek import UnpackedData
 from fastapi import Form
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -46,7 +50,23 @@ class ProcessImageConfigModel(StrictModel):
 
     detection_config: DetectionConfigModel = Field(default_factory=DetectionConfigModel)
 
+################################### Response Models ###################################
+class DetectionData(StrictModel):
+    bbox: tuple[int, int, int, int]
+    conf: float
+    obj_id: int
+    class_id: int
+    class_name: str
+    area_px: int
+    area_percentage: float | None = None
 
+class ImageResponse(BaseModel):
+    proc_time: float
+    items_len: int
+    detections: list[list[DetectionData]]
+    draw_imgs: list[str] # bytes
+
+################################### Tools ###################################
 def _prefix_loc(errors: list[dict], prefix: tuple) -> list[dict]:
     out = []
     for err in errors:
@@ -68,3 +88,8 @@ def parse_config(config: str = Form(default="{}")) -> ProcessImageConfigModel:
         ) from e
 
     return parsed
+
+def numpy_to_base64(img_np: np.ndarray) -> str:
+    _, buf = cv2.imencode(".png", img_np)
+
+    return base64.b64encode(buf).decode("utf-8")
