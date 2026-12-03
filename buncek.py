@@ -11,10 +11,17 @@ import cv2
 import numpy as np
 import requests
 from config import Config
+from custom_decorators import log_call, timeit
+from custom_logger import CustomLogger
 from sort_tracker import Sort
 from trend_analyzer import TrendManager
 from yolo_segm import PredictionResult, YoloSegmentation
 
+logger = CustomLogger(
+    logger_log_level=Config.CLI_LOG_LEVEL,
+    file_handler_log_level=Config.FILE_LOG_LEVEL,
+    log_file_name=Config.LOGS_PATH
+).create_logger()
 
 ###################### DATA OBJECTS ######################
 @dataclass
@@ -72,6 +79,8 @@ class ProcessImageConfig:
     draw: bool = False
     detection_config: DetectionConfig = field(default_factory=DetectionConfig)
 
+###################### ----- ######################
+
 @dataclass
 class FireSmokeSystem:
     model_path: Path = Config.YOLO_MODEL_PATH
@@ -82,11 +91,22 @@ class FireSmokeSystem:
     telegram_api_token: str = field(default=Config.TELEGRAM_API_TOKEN, repr=False)
 
     def __post_init__(self) -> None:
+        logger.info("Initializing FireSmokeSystem with: \n" \
+                f" - {self.model_path}\n" \
+                f" - {self.device}" \
+                f" - {self.sort_max_age}" \
+                f" - {self.sort_min_hits}" \
+                f" - {self.sort_iou_thr}" \
+                f" - {self.telegram_api_token}" \
+        )
+
+        logger.info("Initializing yolo module")
         self.yolo_segm = YoloSegmentation(
             model_path=self.model_path,
             device=self.device
         )
 
+        logger.info("Initializing SORT alg")
         self.sort_alg = Sort(
             max_age=self.sort_max_age,
             min_hits=self.sort_min_hits,
@@ -95,6 +115,7 @@ class FireSmokeSystem:
 
         self.colors = [(100, 125, 200), (200, 50, 125)]
 
+    @timeit(logger=logger, return_val=False)
     def send_tg_message(self, chat_id: int, msg: str):
         def _send():
             try:
@@ -106,7 +127,7 @@ class FireSmokeSystem:
                 if not r.ok:
                     print(f"TG error: HTTP {r.status_code} {r.text[:200]}")
             except requests.RequestException as e:
-                print(f"TG error: {type(e).__name__}")  # bez str(e) – zawiera token
+                logger.error(f"TG error: {type(e).__name__}")
         threading.Thread(target=_send, daemon=True).start()
 
     def draw_bbox(self,
@@ -172,28 +193,6 @@ class FireSmokeSystem:
     import numpy as np
 
     @staticmethod
-    def detect_trend(history, threshold=5):
-        if len(history) < 10:
-            return "ANALIZA..."
-
-        values = list(history)
-
-        previous = np.mean(values[-10:-5])
-        current = np.mean(values[-5:])
-
-        if previous == 0:
-            return "ANALIZA..."
-
-        change = ((current - previous) / previous) * 100
-
-        if change > threshold:
-            return "ZWIEKSZA SIE"
-        elif change < -threshold:
-            return "ZMNIEJSZA SIE"
-        else:
-            return "STABILNY"
-
-    @staticmethod
     def zone_check(zones: list[np.array], bbox_center: tuple[int, int]) -> int | None:
         for zone_id, zone in enumerate(zones):
             if cv2.pointPolygonTest(zone, bbox_center, False) > -1:
@@ -212,7 +211,7 @@ class FireSmokeSystem:
     def unpack_this_bs(self, updated_tracks: np.ndarray, rest_of_data: list[RestOfData]) -> Generator:
         for ut in updated_tracks:
             x1, y1, x2, y2, conf, obj_id, class_id, _, det_idx = ut
-            if det_idx < 0: # tor przewidziany, bez maski w tej klatce
+            if det_idx < 0:
                 continue
             rod = rest_of_data[int(det_idx)]
             x1, y1, x2, y2 = int(x1), int(y1), int(x2), int(y2)
@@ -236,10 +235,11 @@ class FireSmokeSystem:
                 mask_np=mask_np,
                 area_px=area_px
             )
-            
+
+    @timeit(logger=logger, return_val=True)
     def proces_images(self,
                 images: list[np.ndarray],
-                config: ProcessImageConfig | None = None):
+                config: ProcessImageConfig | None = None) -> tuple[list[np.ndarray], list[UnpackedData]]:
 
         config = config or ProcessImageConfig()
 
@@ -306,7 +306,7 @@ class FireSmokeSystem:
                         y1=y1,
                         x2=x2,
                         y2=y2,
-                        text=f"{class_name} ({conf:.2f}) - {area_percentage}",
+                        text=f"{class_name} ({conf:.2f}) - {area_percentage}%",
                         color=self.colors[class_id]
                     )
 
@@ -316,13 +316,14 @@ class FireSmokeSystem:
 
         return draw_images, res_data
 
+    @log_call(logger=logger)
     def proces_video(self,
                      video_path: str | Path,
                      areas_file: str | Path | None = Config.AREAS_FILE,
                      config: ProcessImageConfig | None = None,
-                     trends_ttl_s: float = 3.0,
-                     summary_ttl_s: float = 30,
-                     alpha: float = 0.7,
+                     trends_ttl_s: float = Config.TREND_TTL_S,
+                     summary_ttl_s: float = Config.SUMMARY_TTL_S,
+                     alpha: float = Config.ALPHA,
                      telegram_chat_id: int = Config.TG_CHAT_ID,
                      telegram_interval_s: int = Config.TG_INTERVAL_S
                     ) -> None:
@@ -366,7 +367,7 @@ class FireSmokeSystem:
             frame_idx += 1
 
             img_vis = frame.copy()
-            _, res_data = self.proces_images(images=[frame], config=config)
+            (_, res_data), _ = self.proces_images(images=[frame], config=config)
             res_data = res_data[0]
             if zones:
                 if zones_mask is None:  # wykona się tylko przy pierwszej klatce
@@ -405,7 +406,7 @@ class FireSmokeSystem:
                 self.draw_bbox(
                     frame=img_vis,
                     x1=x1, y1=y1, x2=x2, y2=y2,
-                    text=f"{class_name} ({conf:.2f}) - {area_percentage} - {r_obj.text()}",
+                    text=f"{class_name} ({conf:.2f}) - {area_percentage}% - {r_obj.text()}",
                     color=self.colors[class_id],
                     pad=+15
                 )
@@ -423,10 +424,11 @@ class FireSmokeSystem:
 
             self.delete_old_records(summary=summary, ttl_s=summary_ttl_s)
             now = time.monotonic()
-            # dodac kiedy ostatnio byly widziane obiekty albo pomijac nieaktualne
+            now_dt = datetime.now()
+
             if now - last_tg_global >= telegram_interval_s:
                 lines = [
-                    f"{d['class_name']} #{oid} | zone {d['zone_id']} | {d['area_percentage']}% | {d['text']}"
+                    f"{d['class_name']} #{oid} | zone {d['zone_id']} | {d['area_percentage']}% | {d['text']} | Last seen: {(now_dt - d['last_seen_dt']).seconds}s ago"
                     for oid, d in summary.items()
                     if "anal" not in d["text"].lower()
                 ]

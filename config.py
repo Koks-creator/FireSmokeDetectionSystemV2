@@ -34,6 +34,7 @@ class Config:
 
     # OTHER
     SUMMARY_TTL_S: int = 30
+    ALPHA: float = 0.7
 
     # SAHI MODEL PARAMS
     USE_SAHI: bool = False
@@ -62,12 +63,13 @@ class Config:
     API_PORT: int = 5000
     API_HOST: str = "http://127.0.0.1"
     API_HOST_NO_PROT: str = "127.0.0.1"
-    MAX_IMAGE_FILES: int = 5
     API_LOG_FILE: str = Path(ROOT_PATH) / "logs" / "api_logs.log"
-    # API_MODELS_LIST_PATH: Union[str, os.PathLike, Path] = Path(ROOT_PATH) / "api" / "model_to_load.json"
+    API_MODELS_LIST_PATH: Path = Path(ROOT_PATH) / "api" / "model_to_load.json"
     API_MAX_FILE_NUMBER: int = 5
     API_MAX_FILE_BYTES: int = 25 * 1024 * 1024
     API_ALLOWED_EXTENSIONS: tuple[str] = ("image/jpeg", "image/png", "image/tiff", "image/bmp", "image/webp")
+    API_MAX_SECONDS: int = 120 # limit per request, so somebody doesn't process 2 hrs o algo
+    API_WORKDIR: Path = ROOT_PATH / "temp_data" / "fss_" # folder for temp files (process_video)
 
 
     def get_uvicorn_logger(self) -> dict:
