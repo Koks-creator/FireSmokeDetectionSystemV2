@@ -297,7 +297,7 @@ class FireSmokeSystem:
                 if draw:
                     img_copy[mask_np] = (
                         img_copy[mask_np].astype(np.float32) * (1 - alpha)
-                        + np.array((100, 25, 0), np.float32) * alpha
+                        + np.array(self.colors[class_id], np.float32) * alpha
                     ).astype(np.uint8)
 
                     self.draw_bbox(
@@ -307,7 +307,8 @@ class FireSmokeSystem:
                         x2=x2,
                         y2=y2,
                         text=f"{class_name} ({conf:.2f}) - {area_percentage}%",
-                        color=self.colors[class_id]
+                        color=self.colors[class_id],
+                        pad=+15
                     )
 
                 image_data_dict.append(row)
@@ -360,7 +361,7 @@ class FireSmokeSystem:
         while cap.isOpened():
             success, frame = cap.read()
             if not success:
-                print("ajaja")
+                logger.warning(f"No frames in {video_path}!!!1111")
                 break
 
             t = frame_idx / fps # for live webcam time.monotonic()
