@@ -1,14 +1,13 @@
 """
-Analiza trendu powierzchni dymu / ognia w czasie.
+Analysis of the trend in smoke/fire area over time.
 
-Zamiast porownywac srednie z dwoch okien po 5 klatek:
-  1. filtr medianowy na surowych pomiarach (usuwa "migotanie" maski),
-  2. regresja liniowa ln(powierzchni) wzgledem CZASU (nie klatek) w oknie N sekund
-     -> wzgledne tempo zmian w %/s + czas podwojenia / polowienia,
-  3. test istotnosci nachylenia (t-stat), zeby szum nie dawal falszywych trendow,
-  4. histereza + potwierdzenie przez kilka kolejnych pomiarow -> status nie skacze.
+Instead of comparing averages from two windows of 5 frames each:
+  1. Median filter applied to raw measurements (removes mask flickering),
+  2. Linear regression of ln(area) against TIME (not frames) over a window of N seconds
+     -> relative rate of change in %/s + doubling/halving time,
+  3. Slope significance test (t-statistic) to ensure noise does not produce false trends,
+  4. Hysteresis + confirmation by several consecutive measurements -> status remains stable.
 """
-from __future__ import annotations
 
 import math
 from collections import deque
@@ -25,26 +24,26 @@ NONE = "NONE"
 
 @dataclass
 class TrendConfig:
-    window_s: float = 2.0       # okno regresji [s]
-    min_span_s: float = 1.8     # min. zakres czasu w oknie, zanim policzymy trend [s]
-    min_samples: int = 8        # min. liczba punktow w oknie
-    median_k: int = 5           # filtr medianowy (nieparzysta liczba pomiarow)
-    grow_thr: float = 5.0       # wejscie w ZWIEKSZA SIE, wzgledne tempo [%/s]
-    shrink_thr: float = -5.0    # wejscie w ZMNIEJSZA SIE [%/s]
-    exit_ratio: float = 0.5     # histereza: wyjscie ze stanu dopiero przy |tempo| < thr * exit_ratio
-    min_t_stat: float = 2.0     # nachylenie musi byc ~2 bledy std. od zera (~95%)
-    confirm_n: int = 5          # ile kolejnych pomiarow musi potwierdzic zmiane stanu
-    min_area_pct: float = 0.05  # ponizej tego [% kadru] traktujemy jako brak / szum
+    window_s: float = 2.0       # Regression window [s]
+    min_span_s: float = 1.8     # Minimum time span in the window before calculating the trend [s]
+    min_samples: int = 8        # Minimum number of data points in the window
+    median_k: int = 5           # Median filter size (must be an odd number)
+    grow_thr: float = 5.0       # Threshold for entering GROWING state, relative rate [%/s]
+    shrink_thr: float = -5.0    # Threshold for entering SHRINKING state [%/s]
+    exit_ratio: float = 0.5     # Hysteresis: state is exited only when |rate| < threshold * exit_ratio
+    min_t_stat: float = 2.0     # Slope must be approximately 2 standard errors away from zero (~95%)
+    confirm_n: int = 5          # Number of consecutive measurements required to confirm a state change
+    min_area_pct: float = 0.05  # Below this value [% of frame], the area is treated as absent or noise
 
 
 @dataclass
 class TrendResult:
     status: str
-    area_pct: float                    # wygladzona powierzchnia [% kadru]
-    rate_rel: float | None = None      # wzgledne tempo [%/s], np. +12 = rosnie o 12% na sekunde
-    rate_abs: float | None = None      # bezwzgledne tempo [pp kadru / s]
-    doubling_s: float | None = None    # >0: czas podwojenia, <0: czas spadku o polowe [s]
-    t_stat: float | None = None        # pewnosc nachylenia
+    area_pct: float                    # Smoothed area [% of frame]
+    rate_rel: float | None = None      # Relative rate [%/s], e.g. +12 means growth of 12% per second
+    rate_abs: float | None = None      # Absolute rate [percentage points of frame area / s]
+    doubling_s: float | None = None    # >0: doubling time, <0: halving time [s]
+    t_stat: float | None = None        # Slope significance statistic
 
     def text(self) -> str:
         if self.rate_rel is None:
@@ -58,12 +57,12 @@ class TrendResult:
 
 
 class AreaTrend:
-    """Trend jednej serii (jeden obiekt albo cala klasa)."""
+    """Tracks the trend of a single series (one object or an entire class)."""
 
     def __init__(self, cfg: TrendConfig | None = None):
         self.cfg = cfg or TrendConfig()
         self._raw: deque[float] = deque(maxlen=self.cfg.median_k)
-        self._hist: deque[tuple[float, float]] = deque()  # (t, wygladzona powierzchnia)
+        self._hist: deque[tuple[float, float]] = deque()  # (timestamp, smoothed area)
         self._state = ANALYZING
         self._pending: str | None = None
         self._pending_n = 0
@@ -89,15 +88,17 @@ class AreaTrend:
         if len(ts) < c.min_samples or ts[-1] - ts[0] < c.min_span_s:
             return TrendResult(self._state, a)
 
-        # regresja ln(A) = k*t + b  ->  k to wzgledne tempo [1/s]
+        # Linear regression ln(A) = k*t + b -> k represents the relative rate of change [1/s]
         y = np.log(np.maximum(ar, c.min_area_pct))
         tc = ts - ts.mean()
         sxx = float(np.sum(tc ** 2))
         k = float(np.sum(tc * (y - y.mean())) / sxx)
         resid = y - (y.mean() + k * tc)
         se = math.sqrt(float(np.sum(resid ** 2)) / max(len(ts) - 2, 1) / sxx)
-        # po filtrze medianowym sasiednie probki sa skorelowane -> efektywnie ~n/median_k
-        # niezaleznych pomiarow, wiec blad nachylenia trzeba odpowiednio powiekszyc
+
+        # Median filtering introduces correlation between neighboring samples,
+        # effectively reducing the number of independent measurements to approximately n / median_k.
+        # Therefore, the standard error of the slope must be increased accordingly.
         se *= math.sqrt(max(c.median_k, 1))
         t_stat = k / se if se > 0 else math.inf * np.sign(k)
 
@@ -112,32 +113,37 @@ class AreaTrend:
 
     def _classify(self, rate: float, significant: bool) -> str:
         c, s = self.cfg, self._state
-        # histereza: trzymamy aktualny stan, dopoki tempo nie spadnie ponizej progu wyjscia
+
+        # Hysteresis: maintain the current state until the rate drops below the exit threshold
         if s == GROW and rate > c.grow_thr * c.exit_ratio:
             return GROW
         if s == SHRINK and rate < c.shrink_thr * c.exit_ratio:
             return SHRINK
+
         if significant and rate > c.grow_thr:
             return GROW
         if significant and rate < c.shrink_thr:
             return SHRINK
+
         return STABLE
 
     def _set_state(self, cand: str, force: bool = False) -> None:
         if cand == self._state:
             self._pending, self._pending_n = None, 0
             return
+
         if cand == self._pending:
             self._pending_n += 1
         else:
             self._pending, self._pending_n = cand, 1
+
         if force or self._pending_n >= self.cfg.confirm_n:
             self._state = cand
             self._pending, self._pending_n = None, 0
 
 
 class TrendManager:
-    """Trzyma AreaTrend per klucz (obj_id lub nazwa klasy) i sprzata martwe tory."""
+    """Maintains one AreaTrend instance per key (object ID or class name) and removes inactive series."""
 
     def __init__(self, cfg: TrendConfig | None = None, ttl_s: float = 3.0):
         self.cfg = cfg or TrendConfig()
@@ -156,28 +162,35 @@ class TrendManager:
 
 
 def class_union_masks(detections, frame_hw: tuple[int, int]) -> dict[str, np.ndarray]:
-    """Suma logiczna masek per klasa. Nakladajace sie maski (np. z SAHI) nie licza sie podwojnie."""
+    """Combines masks using logical OR for each class. Overlapping masks (e.g. from SAHI) are counted only once."""
     h, w = frame_hw
     out: dict[str, np.ndarray] = {}
+
     for d in detections:
         m = d.mask_np
         if m is None or m.shape[:2] != (h, w):
             continue
+
         if d.class_name not in out:
             out[d.class_name] = np.zeros((h, w), dtype=bool)
+
         out[d.class_name] |= m
+
     return out
 
 
 def mask_flux(prev: np.ndarray | None, cur: np.ndarray) -> tuple[float, float]:
     """
-    Ile % kadru przybylo / ubylo miedzy dwiema maskami.
-    Odroznia faktyczny wzrost (duzo przybywa, malo ubywa) od dryfu dymu z wiatrem
-    (duzo przybywa I duzo ubywa, a powierzchnia stoi w miejscu).
+    Calculates how much area [% of frame] was gained or lost between two masks.
+
+    Distinguishes actual growth (large area gain, little area loss) from smoke drift
+    caused by wind (large area gain AND large area loss, while the total area remains roughly constant).
     """
     if prev is None:
         return 0.0, 0.0
+
     n = cur.size
     gained = np.count_nonzero(cur & ~prev) / n * 100
     lost = np.count_nonzero(prev & ~cur) / n * 100
+
     return gained, lost
