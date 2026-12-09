@@ -9,6 +9,7 @@ It's the 2nd version of my Fire Smoke Detection system. The new version use YOLO
 ## Setup
   - Python 3.13+ o algo
   - ```pip install -r requirements.txt```
+  - create .env file using env_template
 
 ## Packages
 ```
@@ -165,8 +166,6 @@ All numbers come from the `results.csv` files of the runs and are measured on th
 | **s800_cp** | 50 | 800 | 45 | **0.723** | 0.622 | **0.678** | **0.433** | **0.606** | **0.578** | **0.570** | **0.310** | ~14.2 h |
 | s800_cp_del | 50 | 800 | 47 | 0.658 | **0.652** | 0.664 | 0.424 | 0.595 | **0.578** | 0.555 | 0.297 | ~14.0 h |
 
-\* sum of the epoch times from `results.csv`. The runs were interrupted and resumed several times, possibly on different GPUs, so the times are only approximate.
-
 ![mAP comparison](assets/map_comparison.png)
 ![Best epoch per run](assets/best_metrics.png)
 
@@ -207,7 +206,9 @@ All numbers come from the `results.csv` files of the runs and are measured on th
 ![Validation losses](assets/val_losses.png)
 ![Learning rate](assets/lr_schedule.png)
 
-## yolo_segm.py
+## Main files/modules
+
+### yolo_segm.py
 This file is the basic module for using yolo-segm. It handles both regular Yolo and SAHI.
 
 The most important methods are:
@@ -235,7 +236,7 @@ cv2.imshow("res", vis[0])
 cv2.waitKey(0)
 ```
 
-## buncek.py
+### buncek.py
 Core module of the project, just like mentioned in the overview it has the following tasks:
  - detection objects and it's masks (yolo_segm.py)
  - calcualting area percentage (what percentage of the frame is occupied by the object)
@@ -243,3 +244,39 @@ Core module of the project, just like mentioned in the overview it has the follo
  - checking in which zone this object sits
  - analyzing trend for each object (trend_analyzer.py)
  - sending Telegram message
+
+### sort_tracker.py
+Implementation of SORT (Simple Online and Realtime Tracking) algorithm
+
+### trend_analyzer.py
+Module for analyzing object's mask trend, if it's getting larger, stable or smaller and at what rate over time.
+Instead of comparing averages from two windows of 5 frames each:
+  1. Median filter applied to raw measurements (removes mask flickering),
+  2. Linear regression of ln(area) against TIME (not frames) over a window of N seconds
+     -> relative rate of change in %/s + doubling/halving time,
+  3. Slope significance test (t-statistic) to ensure noise does not produce false trends,
+  4. Hysteresis + confirmation by several consecutive measurements -> status remains stable.
+
+### space_picker.py
+Simple script for creating zones for you webcam/video, later you can use them in `buncek.py`
+
+### custom_logger.py
+Logger, yeah.
+
+### custom_decorators.py
+Custom decorators for extended logging and making logging easier.
+
+## Api
+Cool api for processing both images and videos but without trend analyzer.
+
+### Routes
+ - health
+ - proces_images
+ - process_video
+
+### Run
+Run `api\run.py`
+
+### Test requests
+In `super_requests.py` there are example of requests for both video and image processing.
+
