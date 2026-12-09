@@ -97,7 +97,7 @@ class FireSmokeSystem:
                 f" - {self.sort_max_age}" \
                 f" - {self.sort_min_hits}" \
                 f" - {self.sort_iou_thr}" \
-                f" - {self.telegram_api_token}" \
+                f" - {self.telegram_api_token[:4]}" \
         )
 
         logger.info("Initializing yolo module")
@@ -125,7 +125,7 @@ class FireSmokeSystem:
                     timeout=5,
                 )
                 if not r.ok:
-                    print(f"TG error: HTTP {r.status_code} {r.text[:200]}")
+                    logger.error(f"TG error: HTTP {r.status_code} {r.text[:200]}")
             except requests.RequestException as e:
                 logger.error(f"TG error: {type(e).__name__}")
         threading.Thread(target=_send, daemon=True).start()
