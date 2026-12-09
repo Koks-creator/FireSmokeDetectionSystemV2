@@ -44,6 +44,7 @@ class YoloSegmentation:
                        f" - {self.model_path}\n" \
                        f" - {self.device}" \
                )
+        
         self.model = YOLO(self.model_path)
         self.colors = {}
         self.sahi_model = None
@@ -54,7 +55,7 @@ class YoloSegmentation:
         logger.info(f"Model loaded, {self.model.task=}")
             
     @staticmethod
-    def _mask_from_pred(p: ObjectPrediction, H: int, W: int) -> np.ndarray:
+    def _mask_from_pred(p: ObjectPrediction, H: int, W: int) -> np.ndarray | None:
         m = getattr(p, "mask", None)
         if m is None:
             return None
@@ -66,7 +67,7 @@ class YoloSegmentation:
                 if len(poly) >= 6:
                     pts = np.asarray(poly, np.float32).reshape(-1, 2).astype(np.int32)
                     cv2.fillPoly(out, [pts], 1)
-            return out.astype(bool)
+            return out.astype(bool) if out.any() else None
 
         bm = getattr(m, "bool_mask", None)
         if bm is None:
@@ -130,14 +131,14 @@ class YoloSegmentation:
                         overlap_width_ratio: float = 0.3,
                         match_threshold: float = 0.4,
                         plot: bool = False
-                    ) -> list[tuple]:
+                    ) -> tuple[list, list]:
         """
         slice_height, slice_width - smaller = better for smaller objects
         """
         if self.sahi_model is None:
             self.sahi_model = AutoDetectionModel.from_pretrained(
                 model_type="ultralytics",
-                model_path=str(self.model_path), # sahi is retarded and it can't take Path like shit, gratuluję kurwa mózgu
+                model=self.model,
                 confidence_threshold=conf,
                 device=self.device,
             )
@@ -227,7 +228,7 @@ class YoloSegmentation:
                 
             if m is not None:
                 cnts, _ = cv2.findContours(m.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                polygon = max(cnts, key=cv2.contourArea).reshape(-1, 2).astype("int32")
+                polygon = max(cnts, key=cv2.contourArea).reshape(-1, 2).astype("int32") if cnts else None
             else:
                 polygon = None
 
@@ -253,7 +254,6 @@ class YoloSegmentation:
                     px_per_mm: int = 12,
                     resize: bool | tuple = (1280, 720),
                     show_img: bool = True,
-                    plot: bool = False,
                     use_sahi: bool = False,
                     sahi_conf: float = 0.2,
                     sahi_slice_height: int = 240,
@@ -272,14 +272,14 @@ class YoloSegmentation:
                 overlap_height_ratio=sahi_overlap_height_ratio,
                 overlap_width_ratio=sahi_overlap_width_ratio,
                 match_threshold=sahi_match_threshold,
-                plot=plot
+                plot=False
             )
         else:
             results, vis = self.segment_with_yolo(
                 images=images,
                 conf=conf,
                 iou=iou,
-                plot=plot
+                plot=False
             )
 
         res_data = []
